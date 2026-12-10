@@ -363,13 +363,17 @@ int main(int argc, char** argv) {
     const auto input = prepare_input(options, model);
     const auto inference_start = Clock::now();
     auto control_points = model.forward(input.voxels, input.iterations);
+    const auto forward_end = Clock::now();
     mx::eval(control_points);
     const auto inference_end = Clock::now();
 
     std::cout << "control_points=" << shape_string(control_points) << " iterations=" << input.iterations
               << std::fixed << std::setprecision(3)
               << " preparation_ms=" << milliseconds(inference_start - start)
-              << " forward_and_eval_ms=" << milliseconds(inference_end - inference_start) << '\n';
+              << " forward_and_eval_ms=" << milliseconds(inference_end - inference_start) 
+              << " forward_build_ms=" << milliseconds(forward_end - inference_start)
+              << " evaluate_ms=" << milliseconds(inference_end - forward_end)
+              << '\n';
     if (input.reference && !verify_parity(control_points, *input.reference, options)) {
       return EXIT_FAILURE;
     }

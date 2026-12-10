@@ -65,5 +65,4 @@ MSL: Apple GPU
 ## B-Flow - Continuous-Time Optical Flow from Events (2024)		*******************************************
 [CONT][MONO-E][GPU]			https://github.com/uzh-rpg/bflow
 	
-
-Walk me through git clone and running these programs with office-maze-events from the TUM VIE dataset. Assume I have none of the dependencies installed on my Mac mini M6. 
+MLX_ENABLE_TF32=0 tells MLX to disable its TF32 matrix-multiplication path for that run.

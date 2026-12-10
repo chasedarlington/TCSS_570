@@ -512,11 +512,17 @@ int main(int argc, char* argv[]) {
         std::cout << "Render mode: " << (debug ? "debug" : "default") << '\n';
         std::optional<Time> active_ref;
         std::size_t frames = 0;
-
+        
+        double event_read_ms = 0.0;
         for (Time block = start; block < stop; block += read_block_us) {
             const Time block_end = std::min(block + read_block_us, stop);
+            
+            const auto event_read_start = Clock::now();
             left.read_block(block, block_end);
             right.read_block(block, block_end);
+            event_read_ms +=
+                std::chrono::duration<double, std::milli>(
+                    Clock::now() - event_read_start).count();
 
             for (Time t = block; t < block_end; t += frame_us) {
                 const Time end = std::min(t + frame_us, block_end);
@@ -565,6 +571,7 @@ int main(int argc, char* argv[]) {
         }
 
         writer.release();
+        std::cout << "Stereo HDF5 block reads: " << event_read_ms << " ms\n";
         std::cout << "Saved " << frames << " frames to " << destination << '\n';
     } catch (const std::exception& error) {
         std::cerr << "stereo-flow: " << error.what() << '\n';
