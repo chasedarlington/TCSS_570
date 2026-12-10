@@ -3,6 +3,7 @@
 #include "bflow/bezier.hpp"
 #include "bflow/layers.hpp"
 
+//#include <mlx/io.h> // for testing
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -54,6 +55,14 @@ public:
             const auto feature = mx::reshape(mx::astype(targets[target], mx::float32),
                                              feature_shape);
             const auto dot = mx::matmul(ref, mx::transpose(feature, {0, 2, 1}));
+            
+            /*
+            if (target == 0) {
+                mx::save("output/native-1iter-corr-matmul.npy",
+                        mx::divide(dot, normalization));
+            } // added for testing
+            */
+
             pyramid.push_back(mx::reshape(mx::divide(dot, normalization), volume_shape));
             for (int level = 1; level < levels[target]; ++level) {
                 pyramid.push_back(pool2d(pyramid.back()));

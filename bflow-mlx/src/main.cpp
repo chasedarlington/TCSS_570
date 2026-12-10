@@ -110,7 +110,8 @@ PolarityEncoding parse_polarity(std::string_view value) {
 Options parse_options(int argc, char** argv) {
   Options options;
   std::unordered_set<std::string_view> seen;
-  for (int i = 1; i < argc; i += 2) {
+  for (int i = 1; i < argc; i+=2) {
+    std::printf("argv[%d] = %s\n", i, argv[i]);
     const std::string_view flag = argv[i];
     if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
       throw std::invalid_argument("missing value for " + std::string(flag));
@@ -130,6 +131,7 @@ Options parse_options(int argc, char** argv) {
     } else if (flag == "--reference") {
       options.reference = value;
     } else if (flag == "--output") {
+      std::printf("Count: %s\n", options.output.string().c_str());
       options.output = value;
     } else if (flag == "--time-us") {
       options.time_us = parse_integer<int64_t>(value, flag);

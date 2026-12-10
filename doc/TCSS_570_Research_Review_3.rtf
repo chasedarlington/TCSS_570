@@ -1,0 +1,79 @@
+{\rtf1\ansi\ansicpg1252\cocoartf2907
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\froman\fcharset0 TimesNewRomanPSMT;\f1\froman\fcharset0 TimesNewRomanPS-BoldMT;\f2\froman\fcharset0 TimesNewRomanPS-ItalicMT;
+}
+{\colortbl;\red255\green255\blue255;\red0\green0\blue0;\red0\green0\blue233;}
+{\*\expandedcolortbl;;\cssrgb\c0\c0\c0;\cssrgb\c0\c0\c93333;}
+\margl1440\margr1440
+\deftab720
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\fs40 \cf2 \up0 \nosupersub \ulnone Chase Darlington
+\fs24 \uc0\u8232 
+\fs40 TCSS 570 \'96 Parallel Processing
+\fs24 \uc0\u8232 
+\fs40 Professor Dongfang Zhao
+\fs24 \uc0\u8232 
+\fs40 November 18, 2026\
+\pard\pardeftab720\sa321\partightenfactor0
+
+\f1\b\fs48 \cf2 Research Review\
+\pard\pardeftab720\sa298\partightenfactor0
+
+\fs36 \cf2 ECHO: Efficient KV Cache Offloading with Lossless Prefetching for Serving Native Sparse Attention LLMs\
+\pard\pardeftab720\sa280\partightenfactor0
+
+\fs42 \cf2 Summary\
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\b0\fs40 \cf2 ECHO from Liu et al. [1] is an LLM serving system extending SGLang to enable high-throughput, long-context inference for native sparse attention models (e.g., DeepSeek-V3.2) through dynamic KV cache offloading to host DRAM, while preserving native model accuracy and compatibility with full graph execution.\
+SGLang maximizes GPU utilization and request concurrency by coordinating request execution (scheduling), dynamically grouping new and ongoing requests for simultaneous processing (continuous batching), managing stored representations of previously processed tokens (KV cache management), and replaying predefined sequences of GPU operations to minimize CPU intervention (graph execution). SGLang distributes independent workloads (i.e., user requests and KV caches), tensor computations (i.e., matrix math), and specialized neural sub-networks (i.e., experts) across GPUs through data, tensor, and expert parallelism while leveraging HW-optimized kernel libraries such as DeepGEMM and FlashMLA to accelerate matrix multiplication and attention computation. Simply put, SGLang splits a massive LLM across GPUs so the model can fit in memory and run faster: a state-of-the-art serving framework.\
+Native sparse attention (e.g., DeepSeek Sparse Attention) reduces attention computation and KV cache access complexity from O(L2) to O(Lk), critical for reducing prefill FLOPs to cut TTFT at long context lengths. However, the lightweight indexer (identifying relevant tokens) remains O(L2). Storing both the attention KV cache and the indexer's key cache also produces steeper linear memory growth than dense Multi-head Latent Attention (~22% larger per-token KV footprint than dense MLA in DSA ECHO), compounded by substantial GPU HBM consumption from Mixture-of-Experts (MoE) parameters. Moreover, non-contiguous memory access in sparse attention kernels necessitates larger batch sizes to saturate GPU resources, making HBM capacity a primary constraint on request concurrency and generation throughput (especially for long-context workloads). Thus the appeal of KV cache offloading; both sparse attention and offloading exploit how an LLM must retain far more historical context than accessed at any single step.\
+Existing dynamic KV offloading mechanisms rely on variable-length tensor slicing, concatenation, and CPU-side memory management, preventing full graph capture and necessitating eager or fragmented graph execution, which reintroduces kernel launch and synchronization overhead. Additionally, prior prefetching approaches exploit inter-layer (InfiniGen) or inter-step (FreeKV) similarities to mitigate limited host\'96GPU interconnect bandwidth, introducing (lossy) accuracy degradation. Without prefetching, exact top-k selection imposes a sequential dependency between indexer computation, KV recall, and attention computation, blocking recall-index overlap efficiencies.\
+ECHO addresses these bottlenecks through two mechanisms: graph-friendly cache management and fused lossless prefetching.\
+ECHO retains the indexer key cache in GPU HBM, backs up the complete MLA KV cache in host DRAM, and dynamically caches select KV entries in HBM. ECHO uses fixed-length, pre-allocated GPU metadata tensors (5) to independently manage each model layer's GPU KV pool. Custom Triton kernels parallelize memory allocation, deallocation, eviction, and recall through atomic, top-k, and scatter operations. Unified virtual memory (UVM) allows GPU kernels to directly access host memory without CPU intervention during recall. This architecture enables the entire decoding forward pass to execute within a single execution graph, achieving a 1.6\'961.9x speedup in combined allocation and deallocation operations relative to SGLang.\
+ECHO implements two complementary prefetching strategies. During decoding, intra-query prefetching uses an exponential moving average (EMA) of historical k-th highest index scores to predict the current selection threshold. Inexpensive score-threshold comparisons identify prefetch candidates before indexer computation completes. During prefill, inter-query prefetching overlaps KV recall for one query block with indexer computation for the subsequent block. Single-round radix selection algorithm uses a 256-bin histogram of scores shifted by an EMA-predicted threshold to identify a subset of the exact top-k tokens without completing full top-k selection within the indexer kernel.\
+Both strategies are fused into DeepGEMM indexer kernels through warp specialization (assigning groups of GPU threads to distinct operations) and software pipelining across three stages: (1) Tensor Memory Accelerator (TMA) transfers from GPU global to shared memory, (2) GEMM-based token relevance-score computation, and (3) host-to-GPU KV prefetching. Following exact top-k selection, guaranteed recall retrieves any required KV entries not already resident in HBM, preserving native sparse attention semantics without additional accuracy degradation.\
+ECHO is evaluated against SGLang and vLLM using a 4-bit quantized DeepSeek-V3.2-Exp model on eight NVIDIA H20 GPUs with 1.5 TB of host DRAM and PCIe Gen5 connectivity. Under long-context InfiniteBench workloads (80K\'96100K input tokens), ECHO achieves generation throughput improvements of up to 2.15x and 4.1x over SGLang and vLLM, respectively. Under constrained GPU KV cache capacities of 200K and 110K tokens, improvements over SGLang increase to 3.10x and 4.12x, respectively. Microbenchmarks demonstrate speedups of up to 1.51x and 1.1x from intra-query and inter-query prefetching, respectively, although intra-query prefetching improves end-to-end generation throughput by only up to 4%. These results establish increased request concurrency through KV offloading, rather than prefetching alone, as ECHO's primary performance advantage.\
+\pard\pardeftab720\sa280\partightenfactor0
+
+\f1\b\fs42 \cf2 Strengths
+\fs28 \
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\b0\fs40 \cf2 ECHO optimizes how information needed for sparse attention is stored, retrieved, and processed during inference. \
+ECHO's strongest contribution is alleviating GPU memory capacity constraints through dynamic KV offloading without compromising full DAG execution. By decoupling historical KV storage from the subset of entries actively required for attention, ECHO accommodates larger concurrent batches, improves hardware utilization, and substantially increases generation throughput without requiring additional HBM capacity.\
+The graph-friendly cache manager is particularly effective because it replaces CPU-dependent, variable-length tensor operations with fixed-size metadata and parallel GPU operations. Furthermore, lossless prefetching exploits distinct hardware resources to overlap computation with data movement while guaranteed recall preserves exact token selection. Unlike prior approximate prefetching approaches, ECHO's prediction errors affect transfer efficiency rather than model accuracy.\
+Integration with SGLang and DeepGEMM also demonstrates the practicality of combining hierarchical memory management, kernel-level pipelining, and hybrid multi-GPU parallelism within an existing inference serving framework.\
+\pard\pardeftab720\sa280\partightenfactor0
+
+\f1\b\fs42 \cf2 Weaknesses
+\fs28 \
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\b0\fs40 \cf2 ECHO makes several architectural compromises that constrain generality and latency. \
+First, by prioritizing throughput over latency, ECHO incurs higher inter-token and end-to-end latency on short-context, light-load workloads where fixed per-layer cache-management and host-to-GPU transfer costs cannot be amortized across large concurrent batches. On ShareGPT, inter-token latency increases by up to 27.8%, while end-to-end latency increases by up to 19.2% at low request rates. In other words, baseline SGLang outperforms ECHO under light-load, short-context regimes.\
+Second, ECHO\'92s prefetching efficiency relies on DSA indexer properties: predictable selection thresholds across decoding steps and sequential query-block processing during prefill. While inaccurate EMA threshold predictions don\'92t compromise model accuracy, they can trigger unnecessary host-to-GPU KV cache transfers or stall sparse attention on synchronous guaranteed recall of missed top-
+\f2\i k
+\f0\i0  tokens, limiting performance gains for models lacking DSA\'92s early threshold signals.\
+Furthermore, ECHO\'92s evaluation is restricted to a single 8xNVIDIA H20 node connected via 64 GB/s PCIe Gen5 running DeepSeek-V3.2-Exp AWQ. As a result, ECHO does not evaluate multi-node scaling, coherent CPU-GPU architectures (such as NVIDIA Grace Hopper or Vera with NVLink-C2C, or Apple Unified Memory with on-die, on-package SoC fabrics), or alternative native sparse attention models beyond DeepSeek (such as GLM-5, sliding window attention in Mistral 7B, or block-wise architectures like MOBA and NSA).\
+Looking forward, the authors outline four primary directions of future work. To broaden architectural support, they propose co-designing future sparse attention algorithms beyond DSA with prefetch-friendly selection mechanisms (such as threshold-based or multi-stage top-
+\f2\i k
+\f0\i0  selection) and adapting ECHO's graph-friendly cache manager to sliding-window, block-wise, or grouped-query attention models by modifying metadata granularity and kernel head dimensions. To improve efficiency and close the throughput-latency gap, they highlight exploiting cross-query token overlap to reduce redundant recall traffic during prefill, alongside lowering cache-management and transfer overhead through dedicated low-level kernel optimizations and next-gen coherent host-GPU interconnects. Additional research should investigate multi-node deployments and coherent or unified-memory architectures to determine how ECHO's benefits change with memory topology, interconnect bandwidth, and distributed communication costs.\
+\pard\pardeftab720\sa280\partightenfactor0
+
+\f1\b\fs42 \cf2 Conclusion
+\fs28 \
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\b0\fs40 \cf2 ECHO demonstrates that the computational efficiency of native sparse attention does not inherently resolve the memory capacity constraints of long-context LLM inference. By decoupling KV cache storage from active attention computation, preserving full graph execution, and overlapping memory transfers with indexing, ECHO converts otherwise underutilized GPU resources into increased request concurrency and generation throughput.\
+From a parallel processing perspective, its principal contribution lies in coordinating hierarchical memory management, parallel GPU operations, and communication\'96computation overlap across distinct hardware resources. Although latency overhead and architectural dependencies limit its generalizability, ECHO establishes efficient dynamic KV offloading as a promising foundation for scalable, long-context LLM serving.\
+\pard\pardeftab720\sa280\partightenfactor0
+
+\f1\b\fs42 \cf2 References\
+\pard\pardeftab720\sa240\partightenfactor0
+
+\f0\b0\fs40 \cf2 [1] G. Liu 
+\f2\i et al
+\f0\i0 ., \'93ECHO: Efficient KV cache offloading with lossless prefetching for serving native sparse attention LLMs,\'94 in 
+\f2\i Proc. 20th USENIX Symp. Operating Systems Design and Implementation (OSDI)
+\f0\i0 , Seattle, WA, USA, Jul. 2026, pp. 17\'9637. [Online]. Available: {\field{\*\fldinst{HYPERLINK "https://www.usenix.org/conference/osdi26/presentation/liu-guangda?utm_source=chatgpt.com"}}{\fldrslt \cf3 \ul \ulc3 https://www.usenix.org/conference/osdi26/presentation/liu-guangda}}}

@@ -1,6 +1,7 @@
 // C++ / MLX port of the event-only RAFTSpline model from uzh-rpg/bflow.
 #include "bflow/bflow_net.hpp"
 
+#include <mlx/io.h>
 #include <mlx/ops.h>
 
 #include <stdexcept>
@@ -111,11 +112,17 @@ mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iteration
                              weights_, "fnet_ev", EncoderNorm::Instance);
     };
     const auto reference = encode_features(0);
+
+    // mx::save("output/native-1iter-feature-reference.npy", reference); //added for testing
+
     std::vector<array> targets;
     targets.reserve(Config::target_indices.size());
     for (const int first : Config::target_indices) {
         targets.push_back(encode_features(first));
     }
+
+    // mx::save("output/native-1iter-feature-target0.npy", targets.front()); // added for testing
+
     const CorrelationPyramid pyramid(reference, targets, Config::pyramid_levels, Config::radius);
 
     const auto context_voxels = channels(voxels, Config::input_bins - Config::context_bins, Config::input_bins);
@@ -132,13 +139,45 @@ mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iteration
 
     for (int iteration = 0; iteration < iterations; ++iteration) {
         const auto lookup = pyramid.lookup(mx::add(coords0, bezier.evaluate(control_points)));
+        
+        /*
+        if (iteration == 0) {
+            mx::save("output/native-1iter-corr.npy", lookup);
+        } //added for testing
+        */
+
         const auto motion = encode_motion(weights_, lookup, control_points);
         const auto gru_input = mx::concatenate({context, motion}, -1);
+        
+        /*
+        if (iteration == 0) {
+            mx::save("output/native-1iter-gru-hidden-in.npy", hidden);
+            mx::save("output/native-1iter-gru-input.npy", gru_input);
+        } // added for testing
+        */ 
+
         hidden = gru_pass(weights_, hidden, gru_input, "1", {0, 2});
         hidden = gru_pass(weights_, hidden, gru_input, "2", {2, 0});
+
+        /*
+        if (iteration == 0) {
+            mx::save("output/native-1iter-hidden.npy", hidden);
+        } //added for testing
+        */
+
         control_points = mx::add(control_points, control_delta(weights_, hidden));
     }
 
+    mx::save("output/native-1iter-low.npy", control_points);
+
+    
+    //const auto mask = upsample_mask(weights_, hidden);
+    //const auto reference_low = mx::load("output/reference-1iter-low.npy");
+    //mx::save("output/reference-low-native-up.npy",
+    //convex_upsample(reference_low, mask));
+    //return convex_upsample(control_points, mask);
+    //const auto reference_mask = mx::load("output/reference-1iter-mask.npy");
+    //mx::save("output/reference-low-and-mask-native-up.npy", convex_upsample(reference_low, reference_mask));
     return convex_upsample(control_points, upsample_mask(weights_, hidden));
 }
 

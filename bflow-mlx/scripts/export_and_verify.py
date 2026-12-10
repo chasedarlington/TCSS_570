@@ -23,6 +23,9 @@ CONTEXT_BINS = 41
 CORRELATION_BINS = 25
 INPUT_BINS = CONTEXT_BINS + CORRELATION_BINS - 1
 
+# /Users/chasedarlington/Downloads/E_LU5_BD10.ckpt.zip
+# /Users/chasedarlington/Documents/git/bflow
+# /Users/chasedarlington/Documents/git/TCSS_570/bflow-mlx/outputs
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -174,6 +177,7 @@ def predict(model, inputs, iterations):
 
 
 def main():
+    print("Provided Arguments: \n" + "\n".join(sys.argv))
     args = parse_args()
     import numpy as np
     import torch
