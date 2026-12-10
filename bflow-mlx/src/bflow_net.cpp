@@ -1,9 +1,10 @@
 // C++ / MLX port of the event-only RAFTSpline model from uzh-rpg/bflow.
 #include "bflow/bflow_net.hpp"
 
-#include <mlx/io.h>
 #include <mlx/ops.h>
+#include <mlx/transforms.h>
 
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -18,6 +19,11 @@ namespace {
 namespace mx = mlx::core;
 using mx::array;
 using Config = BFlowConfig;
+using Clock = std::chrono::steady_clock;
+
+double elapsed_ms(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
 
 array channels(const array& input, int begin, int end) {
     return mx::slice(input, {0, 0, 0, begin}, {input.shape(0), input.shape(1), input.shape(2), end});
@@ -92,7 +98,9 @@ BFlowNet::BFlowNet(const std::string& weights_path) : weights_(weights_path) {
     }
 }
 
-mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iterations) const {
+mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iterations,
+                                  bool optimize_correlation,
+                                  ForwardDiagnostics* diagnostics) const {
     if (voxels.ndim() != 4 || voxels.shape(0) <= 0 || voxels.shape(3) != Config::input_bins) {
         throw std::invalid_argument("BFlow needs nonempty NHWC voxels with 65 channels");
     }
@@ -107,6 +115,7 @@ mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iteration
         throw std::invalid_argument("BFlow voxels must be float32");
     }
 
+    auto stage_start = diagnostics ? Clock::now() : Clock::time_point{};
     const auto encode_features = [&](int first) {
         return basic_encoder(channels(voxels, first, first + Config::correlation_bins),
                              weights_, "fnet_ev", EncoderNorm::Instance);
@@ -119,13 +128,33 @@ mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iteration
         targets.push_back(encode_features(first));
     }
 
-    const CorrelationPyramid pyramid(reference, targets, Config::pyramid_levels, Config::radius);
+    if (diagnostics) {
+        auto features = targets;
+        features.push_back(reference);
+        mx::eval(std::move(features));
+        diagnostics->feature_encoder_ms = elapsed_ms(stage_start);
+        stage_start = Clock::now();
+    }
+
+    const CorrelationPyramid pyramid(reference, targets, Config::pyramid_levels,
+                                     Config::radius, optimize_correlation);
+    if (diagnostics) {
+        pyramid.evaluate();
+        diagnostics->correlation_pyramid_ms = elapsed_ms(stage_start);
+        stage_start = Clock::now();
+    }
 
     const auto context_voxels = channels(voxels, Config::input_bins - Config::context_bins, Config::input_bins);
     const auto context_features = basic_encoder(context_voxels, weights_, "cnet", EncoderNorm::FoldedBatch);
     auto hidden = mx::tanh(channels(context_features, 0, Config::hidden_channels));
     const auto context = relu(channels(context_features, Config::hidden_channels,
                                       Config::hidden_channels + Config::context_channels));
+
+    if (diagnostics) {
+        mx::eval(hidden, context);
+        diagnostics->context_encoder_ms = elapsed_ms(stage_start);
+        stage_start = Clock::now();
+    }
 
     const int height = reference.shape(1);
     const int width = reference.shape(2);
@@ -139,12 +168,15 @@ mlx::core::array BFlowNet::forward(const mlx::core::array& voxels, int iteration
         const auto motion = encode_motion(weights_, lookup, control_points);
         const auto gru_input = mx::concatenate({context, motion}, -1);
 
-
         hidden = gru_pass(weights_, hidden, gru_input, "1", {0, 2});
         hidden = gru_pass(weights_, hidden, gru_input, "2", {2, 0});
 
-
         control_points = mx::add(control_points, control_delta(weights_, hidden));
+    }
+
+    if (diagnostics) {
+        mx::eval(control_points, hidden);
+        diagnostics->bezier_recurrent_ms = elapsed_ms(stage_start);
     }
 
     return convex_upsample(control_points, upsample_mask(weights_, hidden));

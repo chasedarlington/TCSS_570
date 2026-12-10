@@ -254,74 +254,149 @@ EventSoA read_events_csv(const std::filesystem::path& path,
   return events;
 }
 
-EventSoA read_events_hdf5(const std::filesystem::path& path,
-                          std::int64_t start_us, std::int64_t end_us,
-                          PolarityEncoding encoding) {
+#ifdef BFLOW_WITH_HDF5
+struct Hdf5EventReader::Impl {
+  explicit Impl(const std::filesystem::path& path)
+      : file(H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), path.string()),
+        x(H5Dopen2(file.get(), "/events/x", H5P_DEFAULT), "/events/x"),
+        y(H5Dopen2(file.get(), "/events/y", H5P_DEFAULT), "/events/y"),
+        t(H5Dopen2(file.get(), "/events/t", H5P_DEFAULT), "/events/t"),
+        p(H5Dopen2(file.get(), "/events/p", H5P_DEFAULT), "/events/p"),
+        length(dataset_length(t.get(), "/events/t")),
+        offset(read_time_offset(file.get())),
+        polarity_type(H5Dget_type(p.get()), "/events/p") {
+    if (dataset_length(x.get(), "/events/x") != length ||
+        dataset_length(y.get(), "/events/y") != length ||
+        dataset_length(p.get(), "/events/p") != length) {
+      throw std::runtime_error("HDF5 /events columns have unequal lengths: " + path.string());
+    }
+  }
+
+  HdfFile file;
+  HdfDataset x, y, t, p;
+  hsize_t length;
+  std::int64_t offset;
+  HdfType polarity_type;
+};
+#else
+struct Hdf5EventReader::Impl {};
+#endif
+
+Hdf5EventReader::Hdf5EventReader(const std::filesystem::path& path) {
+#ifdef BFLOW_WITH_HDF5
+  impl_ = std::make_unique<Impl>(path);
+#else
+  (void)path;
+  throw std::runtime_error("This build has no HDF5 support. Enable HDF5 or use CSV input.");
+#endif
+}
+
+Hdf5EventReader::~Hdf5EventReader() = default;
+
+std::pair<std::int64_t, std::int64_t> Hdf5EventReader::bounds() const {
+#ifdef BFLOW_WITH_HDF5
+  if (impl_->length == 0) {
+    throw std::runtime_error("HDF5 recording contains no events");
+  }
+  const auto at = [&](hsize_t index) {
+    std::int64_t time{};
+    read_slice(impl_->t.get(), H5T_NATIVE_INT64, index, 1, &time, "/events/t");
+    return apply_time_offset(time, impl_->offset);
+  };
+  return {at(0), at(impl_->length - 1)};
+#else
+  throw std::runtime_error("This build has no HDF5 support");
+#endif
+}
+
+EventIndexRange Hdf5EventReader::indices(std::int64_t start_us, std::int64_t end_us) const {
 #ifdef BFLOW_WITH_HDF5
   if (end_us <= start_us) {
     throw std::invalid_argument("HDF5 event interval must have positive duration");
   }
-  const HdfFile file(H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT),
-                     path.string());
-  const HdfDataset x(H5Dopen2(file.get(), "/events/x", H5P_DEFAULT), "/events/x");
-  const HdfDataset y(H5Dopen2(file.get(), "/events/y", H5P_DEFAULT), "/events/y");
-  const HdfDataset t(H5Dopen2(file.get(), "/events/t", H5P_DEFAULT), "/events/t");
-  const HdfDataset p(H5Dopen2(file.get(), "/events/p", H5P_DEFAULT), "/events/p");
-  const hsize_t length = dataset_length(t.get(), "/events/t");
-  if (dataset_length(x.get(), "/events/x") != length ||
-      dataset_length(y.get(), "/events/y") != length ||
-      dataset_length(p.get(), "/events/p") != length) {
-    throw std::runtime_error("HDF5 /events columns have unequal lengths");
-  }
-  const auto offset = read_time_offset(file.get());
-  const hsize_t first =
-      timestamp_lower_bound(t.get(), 0, length, start_us, offset);
-  const hsize_t last =
-      timestamp_lower_bound(t.get(), first, length, end_us, offset);
-  const hsize_t count = last - first;
-  EventSoA events;
-  if (count == 0) {
-    return events;
-  }
-  if (count > std::numeric_limits<std::size_t>::max()) {
-    throw std::length_error("HDF5 event slice exceeds addressable memory");
-  }
-  events.x.resize(count);
-  events.y.resize(count);
-  events.t_us.resize(count);
-  events.polarity.resize(count);
-  read_slice(x.get(), H5T_NATIVE_FLOAT, first, count, events.x.data(), "/events/x");
-  read_slice(y.get(), H5T_NATIVE_FLOAT, first, count, events.y.data(), "/events/y");
-  read_slice(t.get(), H5T_NATIVE_INT64, first, count, events.t_us.data(),
-             "/events/t");
-  const HdfType polarity_type(H5Dget_type(p.get()), "/events/p");
-  if (H5Tget_class(polarity_type.get()) == H5T_ENUM) {
-    std::vector<std::int8_t> values(count);
-    read_slice(p.get(), H5T_NATIVE_INT8, first, count, values.data(), "/events/p");
-    for (std::size_t i = 0; i < events.size(); ++i) {
-      events.polarity[i] = signed_polarity(values[i], encoding);
-    }
-  } else {
-    read_slice(p.get(), H5T_NATIVE_FLOAT, first, count, events.polarity.data(),
-               "/events/p");
-    for (float& value : events.polarity) {
-      value = signed_polarity(value, encoding);
-    }
-  }
-  if (offset != 0) {
-    for (auto& time : events.t_us) {
-      time = apply_time_offset(time, offset);
-    }
-  }
-  return events;
+  const auto first =
+      timestamp_lower_bound(impl_->t.get(), 0, impl_->length, start_us, impl_->offset);
+  const auto end =
+      timestamp_lower_bound(impl_->t.get(), first, impl_->length, end_us, impl_->offset);
+  return {first, end};
 #else
-  (void)path;
   (void)start_us;
   (void)end_us;
-  (void)encoding;
-  throw std::runtime_error("This build has no HDF5 support. Enable HDF5 or "
-                           "use the x,y,t_us,p CSV reader.");
+  throw std::runtime_error("This build has no HDF5 support");
 #endif
+}
+
+EventSoA Hdf5EventReader::read(EventIndexRange range, PolarityEncoding encoding) const {
+  EventSoA events;
+  append(events, range, encoding);
+  return events;
+}
+
+void Hdf5EventReader::append(EventSoA& events, EventIndexRange range,
+                             PolarityEncoding encoding) const {
+#ifdef BFLOW_WITH_HDF5
+  const auto [first, end] = range;
+  if (first > end || end > impl_->length) {
+    throw std::out_of_range("HDF5 source event indices are out of range");
+  }
+  const auto count = end - first;
+  if (count == 0) {
+    return;
+  }
+  const auto old_size = events.size();
+  if (count > std::numeric_limits<std::size_t>::max() - old_size) {
+    throw std::length_error("HDF5 event slice exceeds addressable memory");
+  }
+  const auto size = old_size + count;
+  try {
+    events.x.resize(size);
+    events.y.resize(size);
+    events.t_us.resize(size);
+    events.polarity.resize(size);
+    read_slice(impl_->x.get(), H5T_NATIVE_FLOAT, first, count, events.x.data() + old_size,
+               "/events/x");
+    read_slice(impl_->y.get(), H5T_NATIVE_FLOAT, first, count, events.y.data() + old_size,
+               "/events/y");
+    read_slice(impl_->t.get(), H5T_NATIVE_INT64, first, count, events.t_us.data() + old_size,
+               "/events/t");
+    if (H5Tget_class(impl_->polarity_type.get()) == H5T_ENUM) {
+      std::vector<std::int8_t> values(count);
+      read_slice(impl_->p.get(), H5T_NATIVE_INT8, first, count, values.data(), "/events/p");
+      for (std::size_t i = 0; i < count; ++i) {
+        events.polarity[old_size + i] = signed_polarity(values[i], encoding);
+      }
+    } else {
+      read_slice(impl_->p.get(), H5T_NATIVE_FLOAT, first, count,
+                 events.polarity.data() + old_size, "/events/p");
+      for (std::size_t i = old_size; i < size; ++i) {
+        events.polarity[i] = signed_polarity(events.polarity[i], encoding);
+      }
+    }
+    if (impl_->offset != 0) {
+      for (std::size_t i = old_size; i < size; ++i) {
+        events.t_us[i] = apply_time_offset(events.t_us[i], impl_->offset);
+      }
+    }
+  } catch (...) {
+    events.x.resize(old_size);
+    events.y.resize(old_size);
+    events.t_us.resize(old_size);
+    events.polarity.resize(old_size);
+    throw;
+  }
+#else
+  (void)events;
+  (void)range;
+  (void)encoding;
+  throw std::runtime_error("This build has no HDF5 support");
+#endif
+}
+
+EventSoA read_events_hdf5(const std::filesystem::path& path,
+                          std::int64_t start_us, std::int64_t end_us,
+                          PolarityEncoding encoding) {
+  const Hdf5EventReader recording(path);
+  return recording.read(recording.indices(start_us, end_us), encoding);
 }
 
 std::pair<std::int64_t, std::int64_t> extended_time_window(

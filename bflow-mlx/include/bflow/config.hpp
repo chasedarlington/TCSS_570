@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace bflow {
@@ -22,6 +23,12 @@ struct BFlowConfig {
     static constexpr int radius = 4;
     static constexpr int default_iterations = 12;
     static constexpr int minimum_image_side = 128;
+    static constexpr int sensor_width = 1280;
+    static constexpr int sensor_height = 720;
+    static constexpr std::int64_t bin_us = 12'500;
+    static constexpr std::int64_t reference_stride_us = 250'000;
+    static constexpr std::int64_t history_us = (correlation_bins - 1) * bin_us;
+    static constexpr std::int64_t future_us = (context_bins - 1) * bin_us;
 
     static constexpr std::array target_indices{8, 16, 24, 32, 40};
     static constexpr std::array pyramid_levels{1, 1, 1, 1, 4};

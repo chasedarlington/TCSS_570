@@ -95,6 +95,10 @@ endfunction()
 
 bflow_add_executable(bflow-mlx src/main.cpp)
 
+if(BFLOW_WITH_HDF5)
+  bflow_add_executable(bflow-batch src/benchmark.cpp)
+endif()
+
 if(BFLOW_BUILD_STEREO_RENDERER)
   bflow_add_executable(bflow-stereo-flow "${BFLOW_STEREO_SOURCE}")
   target_include_directories(bflow-stereo-flow PRIVATE ${OpenCV_INCLUDE_DIRS})

@@ -65,4 +65,8 @@ The raw path keeps events in sensor coordinates. It constructs one normalized 65
 
 Output is float32 `[B,H,W,20]` in full-resolution pixel units, with channels `x1…x10,y1…y10`. The initial control point is implicit and zero. The model returns a lazy graph and the CLI evaluates it once per inference. Inputs must have sides divisible by 8 and at least 128 pixels. At 1280 × 720 and batch size one, the float32 all-pairs correlation pyramids alone require about 4.42 GB before activations and other working memory. Allow additional unified memory for full-resolution inference.
 
+## Benchmark TUM-VIE
+
+The [benchmark guide](BENCHMARKS.md) covers matched native inference and cached rendering for `bike-night`, `floor2-dark`, and `office-maze`. It includes the full Apple silicon commands, output layout, precision settings, and definitions for the timing and memory columns.
+
 The native model is a port of the [UZH RPG BFlow implementation](https://github.com/uzh-rpg/bflow), distributed under [Apache 2.0](LICENSE).

@@ -5,6 +5,7 @@
 !/mocap-folder/mocap_data.txt
 /prior_working_files*
 /bflow-mlx/output*
+/output/
 /build*
 
 # Local configuration and credentials

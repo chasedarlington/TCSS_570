@@ -3,6 +3,7 @@
 #include "bflow/voxelizer.hpp"
 
 #include <mlx/mlx.h>
+#include <mlx/version.h>
 
 #include <cerrno>
 #include <charconv>
@@ -30,7 +31,7 @@ using bflow::PolarityEncoding;
 using Path = std::filesystem::path;
 using Clock = std::chrono::steady_clock;
 
-constexpr int64_t training_bin_step_us = 12'500;
+constexpr int64_t training_bin_step_us = BFlowConfig::bin_us;
 
 struct Options {
   Path weights;
@@ -44,12 +45,14 @@ struct Options {
   std::optional<PolarityEncoding> polarity;
   int width = 1280;
   int height = 720;
+  bool optimized = false;
   float atol = 2e-3f;
   float rtol = 2e-3f;
 };
 
 void usage(std::ostream& out) {
   out << R"(Usage:
+  bflow-mlx --mlx-version
   bflow-mlx --weights MODEL.safetensors --parity PARITY.safetensors
   bflow-mlx --weights MODEL.safetensors --input VOXELS.npy [--reference CONTROL_POINTS.npy]
   bflow-mlx --weights MODEL.safetensors --events EVENTS.h5 --time-us REFERENCE_TIME
@@ -58,6 +61,7 @@ Options:
   --input PATH            NHWC voxel tensor (NPY or safetensors key voxel_grid)
   --reference PATH        NHWC parity target (NPY or safetensors key control_points)
   --iterations N          GRU iterations (bundle value in parity mode, otherwise 12)
+  --implementation MODE  baseline or optimized correlation (default baseline)
   --atol VALUE            Parity absolute tolerance (default 0.002)
   --rtol VALUE            Parity relative tolerance (default 0.002)
   --output PATH           Save NHWC control points (.npy or .safetensors)
@@ -110,8 +114,7 @@ PolarityEncoding parse_polarity(std::string_view value) {
 Options parse_options(int argc, char** argv) {
   Options options;
   std::unordered_set<std::string_view> seen;
-  for (int i = 1; i < argc; i+=2) {
-    std::printf("argv[%d] = %s\n", i, argv[i]);
+  for (int i = 1; i < argc; i += 2) {
     const std::string_view flag = argv[i];
     if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
       throw std::invalid_argument("missing value for " + std::string(flag));
@@ -131,7 +134,6 @@ Options parse_options(int argc, char** argv) {
     } else if (flag == "--reference") {
       options.reference = value;
     } else if (flag == "--output") {
-      std::printf("Count: %s\n", options.output.string().c_str());
       options.output = value;
     } else if (flag == "--time-us") {
       options.time_us = parse_integer<int64_t>(value, flag);
@@ -143,6 +145,12 @@ Options parse_options(int argc, char** argv) {
       options.height = parse_integer<int>(value, flag);
     } else if (flag == "--polarity") {
       options.polarity = parse_polarity(value);
+    } else if (flag == "--implementation") {
+      const std::string_view mode = value;
+      if (mode != "baseline" && mode != "optimized") {
+        throw std::invalid_argument("--implementation must be baseline or optimized");
+      }
+      options.optimized = mode == "optimized";
     } else if (flag == "--atol") {
       options.atol = parse_tolerance(value, flag);
     } else if (flag == "--rtol") {
@@ -319,15 +327,18 @@ bool verify_parity(const mx::array& result, const mx::array& target, const Optio
   const auto prediction = mx::astype(result, mx::float32);
   const auto abs_error = mx::abs(prediction - reference);
   const auto tolerance = options.atol + options.rtol * mx::abs(reference);
-  auto pass = mx::all(mx::isfinite(reference) && mx::isfinite(prediction) && (abs_error <= tolerance));
+  const auto within = mx::isfinite(reference) && mx::isfinite(prediction) &&
+                      (abs_error <= tolerance);
+  auto outside_count = mx::sum(mx::astype(mx::logical_not(within), mx::int64));
   auto max_error = mx::max(abs_error);
   auto mean_error = mx::mean(abs_error);
-  mx::eval(pass, max_error, mean_error);
+  mx::eval(outside_count, max_error, mean_error);
 
-  const bool passed = pass.item<bool>();
+  const auto outside = outside_count.item<std::int64_t>();
+  const bool passed = outside == 0;
   std::cout << "parity=" << (passed ? "pass" : "fail") << std::scientific
             << " max_abs=" << max_error.item<float>() << " mean_abs=" << mean_error.item<float>()
-            << " atol=" << options.atol << " rtol=" << options.rtol << '\n';
+            << " outside_tolerance=" << outside << " atol=" << options.atol << " rtol=" << options.rtol << '\n';
   return passed;
 }
 
@@ -347,6 +358,10 @@ double milliseconds(Clock::duration duration) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--mlx-version") {
+    std::cout << mx::version() << '\n';
+    return EXIT_SUCCESS;
+  }
   if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) {
     usage(std::cout);
     return EXIT_SUCCESS;
@@ -362,7 +377,7 @@ int main(int argc, char** argv) {
     const auto model = bflow::BFlowNet(options.weights.string());
     const auto input = prepare_input(options, model);
     const auto inference_start = Clock::now();
-    auto control_points = model.forward(input.voxels, input.iterations);
+    auto control_points = model.forward(input.voxels, input.iterations, options.optimized);
     const auto forward_end = Clock::now();
     mx::eval(control_points);
     const auto inference_end = Clock::now();
@@ -370,7 +385,7 @@ int main(int argc, char** argv) {
     std::cout << "control_points=" << shape_string(control_points) << " iterations=" << input.iterations
               << std::fixed << std::setprecision(3)
               << " preparation_ms=" << milliseconds(inference_start - start)
-              << " forward_and_eval_ms=" << milliseconds(inference_end - inference_start) 
+              << " forward_and_eval_ms=" << milliseconds(inference_end - inference_start)
               << " forward_build_ms=" << milliseconds(forward_end - inference_start)
               << " evaluate_ms=" << milliseconds(inference_end - forward_end)
               << '\n';
@@ -378,7 +393,9 @@ int main(int argc, char** argv) {
       return EXIT_FAILURE;
     }
     if (!options.output.empty()) {
+      const auto save_start = Clock::now();
       save_output(options.output, control_points);
+      std::cout << "save_ms=" << milliseconds(Clock::now() - save_start) << '\n';
     }
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

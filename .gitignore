@@ -26,7 +26,6 @@ credentials.json
 /compile_commands.json
 /.ninja_deps
 /.ninja_log
-/bflow-mlx
 /upstream-bflow/
 /hdf5-blosc/
 *.o

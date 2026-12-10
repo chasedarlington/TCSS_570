@@ -7,6 +7,7 @@
 
 #include <mlx/io.h>
 #include <mlx/ops.h>
+#include <mlx/transforms.h>
 
 namespace bflow {
 namespace mx = mlx::core;
@@ -66,6 +67,15 @@ Weights::Weights(const std::string& safetensors_path) {
   check_metadata(metadata, "feature_instance_norm", "input_statistics");
   tensors_ = std::move(tensors);
   metadata_ = std::move(metadata);
+}
+
+void Weights::evaluate() const {
+  std::vector<mx::array> values;
+  values.reserve(tensors_.size());
+  for (const auto& entry : tensors_) {
+    values.push_back(entry.second);
+  }
+  mx::eval(std::move(values));
 }
 
 const mx::array& Weights::at(const std::string& name) const {

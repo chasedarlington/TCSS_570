@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,29 @@ enum class PolarityEncoding {
 [[nodiscard]] EventSoA read_events_csv(
     const std::filesystem::path& path,
     PolarityEncoding encoding = PolarityEncoding::signed_values);
+
+using EventIndexRange = std::pair<std::uint64_t, std::uint64_t>;
+
+// Keeps the recording and all four datasets open across consecutive reads.
+class Hdf5EventReader {
+ public:
+  explicit Hdf5EventReader(const std::filesystem::path& path);
+  ~Hdf5EventReader();
+  Hdf5EventReader(const Hdf5EventReader&) = delete;
+  Hdf5EventReader& operator=(const Hdf5EventReader&) = delete;
+
+  [[nodiscard]] std::pair<std::int64_t, std::int64_t> bounds() const;
+  [[nodiscard]] EventIndexRange indices(std::int64_t start_us, std::int64_t end_us) const;
+  [[nodiscard]] EventSoA read(
+      EventIndexRange range, PolarityEncoding encoding = PolarityEncoding::tum_vie) const;
+  // Append a contiguous source slice to reusable buffers.
+  void append(EventSoA& events, EventIndexRange range,
+              PolarityEncoding encoding = PolarityEncoding::tum_vie) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 // Reads /events/{x,y,t,p} for the half-open time interval [start_us, end_us).
 // HDF5 must be enabled at build time, with the file's filters available at run time.

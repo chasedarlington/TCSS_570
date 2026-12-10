@@ -12,6 +12,7 @@ class Weights {
  public:
   explicit Weights(const std::string& safetensors_path);
 
+  void evaluate() const;
   [[nodiscard]] const mlx::core::array& at(const std::string& name) const;
   [[nodiscard]] const std::unordered_map<std::string, std::string>& metadata() const noexcept;
 
